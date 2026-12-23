@@ -177,7 +177,41 @@ const json = (body, status = 200, headers = {}) =>
 
 export default {
   async fetch(request, env) {
-    const path = new URL(request.url).pathname;
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const origin = url.origin;
+    if (path === "/.well-known/oauth-protected-resource" || path === "/.well-known/oauth-protected-resource/mcp")
+      return json({ resource: origin + "/mcp", authorization_servers: [origin] });
+    if (path === "/.well-known/oauth-authorization-server")
+      return json({ issuer: origin, authorization_endpoint: origin + "/authorize", token_endpoint: origin + "/token",
+        response_types_supported: ["code"], grant_types_supported: ["authorization_code", "refresh_token"],
+        code_challenge_methods_supported: ["S256", "plain"], token_endpoint_auth_methods_supported: ["client_secret_post", "client_secret_basic", "none"] });
+    if (path === "/authorize") {
+      const redirect = url.searchParams.get("redirect_uri");
+      const state = url.searchParams.get("state") || "";
+      const client = url.searchParams.get("client_id") || "";
+      if (!redirect) return json({ error: "missing redirect_uri" }, 400);
+      const r = new URL(redirect);
+      r.searchParams.set("code", client);
+      if (state) r.searchParams.set("state", state);
+      return Response.redirect(r.toString(), 302);
+    }
+    if (path === "/token" && request.method === "POST") {
+      const tokens = parseTokens(env.TOKENS);
+      const form = new URLSearchParams(await request.text());
+      let client = form.get("client_id") || form.get("code") || "";
+      let secret = form.get("client_secret") || "";
+      const basic = request.headers.get("Authorization") || "";
+      if (basic.startsWith("Basic ")) {
+        const dec = atob(basic.slice(6));
+        const i = dec.indexOf(":");
+        if (i > 0) { client = dec.slice(0, i); secret = dec.slice(i + 1); }
+      }
+      if (form.get("grant_type") === "refresh_token") secret = form.get("refresh_token") || secret;
+      const agent = tokens.get(secret);
+      if (!agent || (client && client !== agent)) return json({ error: "invalid_client" }, 401);
+      return json({ access_token: secret, token_type: "Bearer", expires_in: 31536000, refresh_token: secret, scope: "" });
+    }
     if (path !== "/mcp") return new Response(null, { status: 404 });
     if (request.method === "GET") return new Response(null, { status: 405 });
     if (request.method === "DELETE") return new Response(null, { status: 204 });
